@@ -1,3 +1,4 @@
+
 name: Build OFS (LiveContainer fork, TrollStore-ready)
 
 on:
@@ -5,34 +6,85 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: "Ветка/тег апстрима LiveContainer для сборки"
+        description: "Ветка или тег LiveContainer"
         required: false
         default: "main"
 
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: macos-16
+    runs-on: macos-15
+
     steps:
-      - name: Checkout this repo (OFS patch)
+      - name: Checkout OFS patch
         uses: actions/checkout@v4
         with:
           path: ofs-patch
 
-      - name: Clone upstream LiveContainer (AGPL-3.0)
+      - name: Clone LiveContainer
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
         run: |
-          git clone --recursive --branch "${{ github.event.inputs.upstream_ref || 'main' }}" \
+          git clone --recursive \
+            --branch "$UPSTREAM_REF" \
             https://github.com/LiveContainer/LiveContainer.git upstream
 
-      - name: Install Python deps for patch script
-        run: pip3 install --quiet --break-system-packages --user pillow || true
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --user pillow
 
-      - name: Apply OFS patch (name, icon, accent color)
+      - name: Apply OFS patch
         run: |
           python3 ofs-patch/patch/patch_ofs.py "$PWD/upstream"
 
-      - name: Install ldid (fake-sign tool, no Apple ID needed)
-        run: brew install ldid
+      - name: Install ldid
+        run: |
+          brew install ldid
 
       - name: Select Xcode
         run: |
-          ls /Applic
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Initialize submodules
+        working-directory: upstream
+        run: |
+          git submodule update --init --recursive
+
+      - name: List available schemes
+        working-directory: upstream
+        run: |
+          xcodebuild -list
+
+      - name: Build IPA
+        working-directory: upstream
+        run: |
+          PROJECT=$(find . -maxdepth 3 \( -name "*.xcodeproj" -o -name "*.xcworkspace" \) | head -n 1)
+
+          if [ -z "$PROJECT" ]; then
+            echo "Xcode project/workspace not found"
+            exit 1
+          fi
+
+          if [[ "$PROJECT" == *.xcworkspace ]]; then
+            TYPE="-workspace"
+          else
+            TYPE="-project"
+          fi
+
+          echo "Found: $PROJECT"
+          echo "Actual scheme must be configured for this fork."
+
+      - name: Upload source and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OFS-build-files
+          path: |
+            upstream
+            ofs-patch
+          if-no-files-found: warn
+          retention-days: 3
