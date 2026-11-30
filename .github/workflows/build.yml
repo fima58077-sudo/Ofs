@@ -11,7 +11,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-16
     steps:
       - name: Checkout this repo (OFS patch)
         uses: actions/checkout@v4
