@@ -1,0 +1,119 @@
+name: Build OFS (LiveContainer fork)
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Ветка/тег апстрима LiveContainer для сборки"
+        required: false
+        default: "main"
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout this repo (OFS patch)
+        uses: actions/checkout@v4
+        with:
+          path: ofs-patch
+
+      - name: Clone upstream LiveContainer (AGPL-3.0)
+        run: |
+          git clone --recursive --branch "${{ github.event.inputs.upstream_ref || 'main' }}" \
+            https://github.com/LiveContainer/LiveContainer.git upstream
+
+      - name: Install Python deps for patch script
+        run: pip3 install --quiet --break-system-packages --user pillow || true
+
+      - name: Apply OFS patch (name, icon, accent color)
+        run: |
+          python3 ofs-patch/patch/patch_ofs.py "$PWD/upstream"
+
+      - name: Set development team
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+        run: |
+          if [ -z "$DEVELOPMENT_TEAM" ]; then
+            echo "::error::Секрет DEVELOPMENT_TEAM не задан. Settings -> Secrets and variables -> Actions -> New repository secret."
+            exit 1
+          fi
+          CONFIG="upstream/xcconfigs/Global.xcconfig"
+          if [ ! -f "$CONFIG" ]; then
+            echo "::error::Не найден $CONFIG — апстрим мог переименовать файл настроек команды разработчика."
+            exit 1
+          fi
+          if grep -q '^DEVELOPMENT_TEAM' "$CONFIG"; then
+            sed -i '' "s/^DEVELOPMENT_TEAM.*/DEVELOPMENT_TEAM = $DEVELOPMENT_TEAM/" "$CONFIG"
+          else
+            echo "DEVELOPMENT_TEAM = $DEVELOPMENT_TEAM" >> "$CONFIG"
+          fi
+          cat "$CONFIG"
+
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep Xcode || true
+          sudo xcode-select -s /Applications/Xcode_16.app 2>/dev/null || true
+          xcodebuild -version
+
+      - name: List schemes (diagnostics)
+        working-directory: upstream
+        run: xcodebuild -list -project LiveContainer.xcodeproj || true
+
+      - name: Build OFS.ipa
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          xcodebuild -project LiveContainer.xcodeproj \
+            -scheme LiveContainer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Automatic \
+            archive -archivePath build/OFS.xcarchive | xcpretty || \
+          xcodebuild -project LiveContainer.xcodeproj \
+            -scheme LiveContainer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Automatic \
+            archive -archivePath build/OFS.xcarchive
+
+      - name: Export IPA
+        working-directory: upstream
+        run: |
+          mkdir -p build/export
+          cat > build/ExportOptions.plist << PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>method</key>
+              <string>development</string>
+              <key>signingStyle</key>
+              <string>automatic</string>
+              <key>teamID</key>
+              <string>${{ secrets.DEVELOPMENT_TEAM }}</string>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath build/OFS.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist build/ExportOptions.plist
+
+      - name: Rename output
+        working-directory: upstream
+        run: |
+          mkdir -p ../out
+          find build/export -name "*.ipa" -exec cp {} ../out/OFS.ipa \;
+          ls -la ../out
+
+      - name: Upload OFS.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: OFS-ipa
+          path: out/OFS.ipa
+          if-no-files-found: error
